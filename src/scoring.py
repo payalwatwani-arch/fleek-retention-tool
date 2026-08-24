@@ -72,11 +72,14 @@ def _capped_pct(raw: float, cap: float) -> float:
     return min(100.0, max(0.0, (raw / cap) * 100.0))
 
 
-def compute_health_score(row) -> tuple[int, list[dict]]:
-    """Score one account row 0-100. Returns (score, factors), where factors
-    lists the 2-3 biggest contributors, most-impactful first, as
-    {"label", "direction" ("up"/"down"), "impact" ("positive"/"negative")}.
-    """
+def _build_components(row) -> tuple[list[dict], dict[str, float]]:
+    """Shared component-scoring step behind both `compute_health_score` and
+    `score_breakdown`: the 2-3 weighted 0-100 "component" scores (ownership,
+    activity, trend) plus the weights actually used for this row (trend
+    omitted/redistributed when there's no baseline -- see module docstring).
+    Pure data prep, no ranking/rounding -- callers each do their own final
+    step so this one function is the single source of truth for the
+    underlying math."""
     ownership = row.get(OWNERSHIP_COLUMN)
     is_am = ownership == ACCOUNT_MANAGED
 
@@ -140,6 +143,16 @@ def compute_health_score(row) -> tuple[int, list[dict]]:
             "activity": WEIGHT_ACTIVITY / remaining,
         }
 
+    return components, weights
+
+
+def compute_health_score(row) -> tuple[int, list[dict]]:
+    """Score one account row 0-100. Returns (score, factors), where factors
+    lists the 2-3 biggest contributors, most-impactful first, as
+    {"label", "direction" ("up"/"down"), "impact" ("positive"/"negative")}.
+    """
+    components, weights = _build_components(row)
+
     total = sum(weights[c["key"]] * c["score"] for c in components)
     score = int(round(min(100.0, max(0.0, total))))
 
@@ -158,6 +171,30 @@ def compute_health_score(row) -> tuple[int, list[dict]]:
         })
 
     return score, factors
+
+
+# Maps the internal component key (shared with segmentation's AM/self-serve
+# split) to the field name Fleek IQ's explanation layer expects in its
+# breakdown dict.
+_BREAKDOWN_KEY_NAMES = {
+    "ownership": "reliance_component",
+    "activity": "activity_component",
+    "trend": "trend_component",
+}
+
+
+def score_breakdown(row) -> dict[str, float]:
+    """Each scored component's actual weighted contribution to the final
+    0-100 health score (so the three -- or two, without a trend baseline --
+    values sum to the same score `compute_health_score` returns), keyed for
+    Fleek IQ's explanation layer. Reuses the exact same component scores and
+    weights as `compute_health_score` via `_build_components` -- no
+    re-derivation of the underlying math."""
+    components, weights = _build_components(row)
+    return {
+        _BREAKDOWN_KEY_NAMES[c["key"]]: round(weights[c["key"]] * c["score"], 1)
+        for c in components
+    }
 
 
 # Health score at or below this threshold is flagged as a general account

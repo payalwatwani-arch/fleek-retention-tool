@@ -4,3 +4,4 @@ starlette<1
 openpyxl
 numpy
 pytest
+anthropic
