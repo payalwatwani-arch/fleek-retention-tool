@@ -1482,18 +1482,46 @@ def _fleek_iq_chips(account_data: dict | None) -> list[str]:
 
 
 def _render_fleek_iq_widget(df: pd.DataFrame) -> None:
-    if "fleek_iq_open" not in st.session_state:
-        st.session_state.fleek_iq_open = False
-    if "fleek_iq_messages" not in st.session_state:
-        st.session_state.fleek_iq_messages = []
-    if "fleek_iq_last_account_id" not in st.session_state:
-        st.session_state.fleek_iq_last_account_id = None
+    # --- TEMPORARY DIAGNOSTIC INSTRUMENTATION -- remove once the launcher
+    # renders correctly. Prints go to the terminal running `streamlit run`;
+    # the sidebar caption is a fallback for setups where stdout isn't easily
+    # visible (e.g. some hosted deployments). Every checkpoint is logged
+    # separately so we can see exactly where execution stops if it does. ---
+    import sys
+    import traceback
+
+    print(f"[fleek_iq DIAG] _render_fleek_iq_widget() entered, streamlit={st.__version__}", file=sys.stderr)
+    st.sidebar.caption(f"🔧 Fleek IQ diag: widget fn entered (streamlit {st.__version__})")
+
+    try:
+        if "fleek_iq_open" not in st.session_state:
+            st.session_state.fleek_iq_open = False
+        if "fleek_iq_messages" not in st.session_state:
+            st.session_state.fleek_iq_messages = []
+        if "fleek_iq_last_account_id" not in st.session_state:
+            st.session_state.fleek_iq_last_account_id = None
+        print(f"[fleek_iq DIAG] session_state initialized, fleek_iq_open={st.session_state.fleek_iq_open}", file=sys.stderr)
+        st.sidebar.caption(f"🔧 Fleek IQ diag: session_state ok, open={st.session_state.fleek_iq_open}")
+    except Exception:
+        print("[fleek_iq DIAG] EXCEPTION during session_state init:", file=sys.stderr)
+        traceback.print_exc()
+        st.sidebar.error(f"Fleek IQ diag: session_state init failed:\n{traceback.format_exc()}")
+        return
 
     if not st.session_state.fleek_iq_open:
-        with st.container(key="fleek_iq_launcher"):
-            if st.button("IQ", key="fleek_iq_open_btn", help="Ask Fleek IQ"):
-                st.session_state.fleek_iq_open = True
-                st.rerun()
+        try:
+            print("[fleek_iq DIAG] about to open st.container(key='fleek_iq_launcher')", file=sys.stderr)
+            with st.container(key="fleek_iq_launcher"):
+                print("[fleek_iq DIAG] inside launcher container, about to render st.button", file=sys.stderr)
+                st.sidebar.caption("🔧 Fleek IQ diag: launcher container opened successfully")
+                if st.button("IQ", key="fleek_iq_open_btn", help="Ask Fleek IQ"):
+                    st.session_state.fleek_iq_open = True
+                    st.rerun()
+            print("[fleek_iq DIAG] launcher container closed without error", file=sys.stderr)
+        except Exception:
+            print("[fleek_iq DIAG] EXCEPTION while rendering launcher container:", file=sys.stderr)
+            traceback.print_exc()
+            st.sidebar.error(f"Fleek IQ diag: launcher container failed:\n{traceback.format_exc()}")
         return
 
     with st.container(key="fleek_iq_panel"):
