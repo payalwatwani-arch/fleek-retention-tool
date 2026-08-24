@@ -140,6 +140,16 @@ def segment_accounts(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def account_tags(row) -> list[str]:
+    """PRIMARY segment as one tag, plus a second tag when is_at_risk adds
+    information the primary segment doesn't already carry."""
+    tags = [row["segment"]]
+    at_risk_detail = row.get("at_risk_detail")
+    if row.get("is_at_risk") and at_risk_detail and at_risk_detail != row["segment"]:
+        tags.append(at_risk_detail)
+    return tags
+
+
 def _print_summary(df: pd.DataFrame) -> None:
     print("=" * 60)
     print("SEGMENTATION SUMMARY")

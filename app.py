@@ -26,8 +26,9 @@ from src.nba import (
     explain_growth_lever_default,
 )
 from src.pipeline import run_batch_pipeline, run_pipeline
+from src.fleek_iq import build_prompt, explain
 from src.scoring import compute_health_score, internal_recommendation
-from src.segmentation import ACCOUNT_MANAGED, SELF_SERVE
+from src.segmentation import ACCOUNT_MANAGED, SELF_SERVE, account_tags
 from src.state import (
     DEFAULT_DB_PATH,
     STAGE_ACTIONED,
@@ -329,6 +330,126 @@ section[data-testid="stSidebar"] div[data-testid="stRadioGroup"] label[data-test
 section[data-testid="stSidebar"] div[data-testid="stRadioGroup"] label[data-testid="stRadioOption"][data-selected="true"] p {
     color: #1C1A17;
     font-weight: 700;
+}
+
+/* ---------------------------------------------------------------------
+   Fleek IQ: floating chat widget, pinned bottom-right above the rest of
+   the dashboard. Both the collapsed launcher and the expanded panel are
+   ordinary Streamlit containers (st.container(key=...)) lifted out of
+   document flow via position: fixed on their key-scoped wrapper div --
+   the same "st-key-*" targeting already used above for pipeline cards
+   and the sidebar nav, so it follows an already-proven pattern in this
+   app rather than a new/untested CSS trick. --------------------------- */
+div[data-testid="stVerticalBlock"][class*="st-key-fleek_iq_launcher"] {
+    position: fixed !important;
+    bottom: 22px;
+    right: 22px;
+    z-index: 9999;
+    width: 60px !important;
+    min-width: 60px !important;
+}
+div[data-testid="stVerticalBlock"][class*="st-key-fleek_iq_launcher"] button {
+    width: 60px;
+    height: 60px;
+    border-radius: 50%;
+    background: #1C1A17;
+    border: 3px solid #F5C400;
+    color: #F5C400;
+    font-weight: 700;
+    font-size: 0.95rem;
+    box-shadow: 0 6px 18px rgba(28, 26, 23, 0.35);
+    padding: 0;
+}
+div[data-testid="stVerticalBlock"][class*="st-key-fleek_iq_launcher"] button:hover {
+    border-color: #FBEFC2;
+}
+
+div[data-testid="stVerticalBlock"][class*="st-key-fleek_iq_panel"] {
+    position: fixed !important;
+    bottom: 22px;
+    right: 22px;
+    z-index: 9999;
+    width: 380px !important;
+    max-width: calc(100vw - 32px) !important;
+    background: #FDFBF6;
+    border: 1px solid #D9A800;
+    border-radius: 16px;
+    box-shadow: 0 16px 44px rgba(28, 26, 23, 0.35);
+    padding: 0 !important;
+    overflow: hidden;
+}
+div[data-testid="stVerticalBlock"][class*="st-key-fleek_iq_panel"] div[data-testid="stForm"] {
+    border: none;
+    padding: 4px 14px 14px 14px;
+}
+div[data-testid="stVerticalBlock"][class*="st-key-fleek_iq_panel"] div[data-testid="stHorizontalBlock"] {
+    align-items: center;
+}
+
+.fiq-header {
+    background: #F5C400;
+    padding: 10px 12px 10px 16px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.fiq-wordmark { font-weight: 500; font-size: 1.05rem; color: #1C1A17; }
+.fiq-close-btn button {
+    background: transparent;
+    border: none;
+    color: #1C1A17;
+    font-weight: 700;
+}
+.fiq-body {
+    max-height: 360px;
+    overflow-y: auto;
+    padding: 14px 14px 4px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.fiq-empty {
+    color: #9A948A;
+    font-size: 0.82rem;
+    text-align: center;
+    padding: 18px 10px;
+}
+.fiq-bubble-user {
+    align-self: flex-end;
+    background: #F6F1E7;
+    color: #1C1A17;
+    border-radius: 12px 12px 2px 12px;
+    padding: 8px 12px;
+    max-width: 85%;
+    font-size: 0.86rem;
+    white-space: pre-wrap;
+}
+.fiq-bubble-assistant {
+    align-self: flex-start;
+    background: #FFFFFF;
+    border: 1px solid #EFEAE0;
+    color: #1C1A17;
+    border-radius: 12px 12px 12px 2px;
+    padding: 8px 12px;
+    max-width: 92%;
+    font-size: 0.86rem;
+    white-space: pre-wrap;
+}
+.fiq-chips {
+    margin-top: 6px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.fiq-chip {
+    background: #F6F1E7;
+    border: 1px solid #D9A800;
+    color: #7A5C00;
+    border-radius: 10px;
+    padding: 1px 8px;
+    font-size: 0.68rem;
+    font-weight: 600;
+    white-space: nowrap;
 }
 </style>
 """
@@ -639,14 +760,7 @@ def _tag_html(tag: str) -> str:
     return f'<span class="tag tag-{category}">{html.escape(str(display_tag))}</span>'
 
 
-def _segment_tags(row) -> list[str]:
-    """PRIMARY segment as one tag, plus a second tag when is_at_risk adds
-    information the primary segment doesn't already carry."""
-    tags = [row["segment"]]
-    at_risk_detail = row.get("at_risk_detail")
-    if row.get("is_at_risk") and at_risk_detail and at_risk_detail != row["segment"]:
-        tags.append(at_risk_detail)
-    return tags
+_segment_tags = account_tags
 
 
 def _note_count_text(count: int) -> str:
@@ -1325,6 +1439,143 @@ def _render_needs_attention(df: pd.DataFrame) -> None:
 
 
 # ---------------------------------------------------------------------
+# Fleek IQ: floating chat widget. Explanation-only (src/fleek_iq.py) --
+# it never computes a tag or score itself, only narrates the app's own
+# already-computed result for the account the AM asks about.
+# ---------------------------------------------------------------------
+_FLEEK_IQ_ACCOUNT_ID_RE = re.compile(r"ACC-[A-Za-z0-9]+", re.IGNORECASE)
+
+
+def _fleek_iq_logo_svg(size: int = 36) -> str:
+    """Inline SVG logo mark: dark circle containing a yellow magnifying
+    glass with a small 4-point spark at upper-left. No external asset."""
+    return (
+        f'<svg width="{size}" height="{size}" viewBox="0 0 44 44" '
+        f'xmlns="http://www.w3.org/2000/svg">'
+        f'<circle cx="22" cy="22" r="22" fill="#1C1A17"/>'
+        f'<path d="M10 5 L11.6 9.4 L16 11 L11.6 12.6 L10 17 L8.4 12.6 L4 11 L8.4 9.4 Z" fill="#F5C400"/>'
+        f'<circle cx="23" cy="21" r="7" stroke="#F5C400" stroke-width="2.4" fill="none"/>'
+        f'<line x1="28.2" y1="26.2" x2="34" y2="32" stroke="#F5C400" stroke-width="2.6" stroke-linecap="round"/>'
+        f'</svg>'
+    )
+
+
+def _fleek_iq_chips(account_data: dict | None) -> list[str]:
+    """Small inline tags under a Fleek IQ answer showing the key raw
+    numbers behind it (e.g. "Reliance 64%", "Trend -34%", "Score 16")."""
+    if not account_data:
+        return []
+    raw = account_data["raw_values"]
+    chips = [f"Score {account_data['health_score']}"]
+    if account_data.get("ownership") == ACCOUNT_MANAGED:
+        reliance = raw.get("broker_reliance_pct")
+        if reliance is not None:
+            chips.append(f"Reliance {reliance:.0f}%")
+    else:
+        pdp_views = raw.get("pdp_views_6m")
+        if pdp_views is not None:
+            chips.append(f"PDP views {pdp_views:.0f}")
+    trend = raw.get("gmv_trend_pct")
+    if trend is not None:
+        chips.append(f"Trend {trend:.0f}%")
+    return chips
+
+
+def _render_fleek_iq_widget(df: pd.DataFrame) -> None:
+    if "fleek_iq_open" not in st.session_state:
+        st.session_state.fleek_iq_open = False
+    if "fleek_iq_messages" not in st.session_state:
+        st.session_state.fleek_iq_messages = []
+    if "fleek_iq_last_account_id" not in st.session_state:
+        st.session_state.fleek_iq_last_account_id = None
+
+    if not st.session_state.fleek_iq_open:
+        with st.container(key="fleek_iq_launcher"):
+            if st.button("IQ", key="fleek_iq_open_btn", help="Ask Fleek IQ"):
+                st.session_state.fleek_iq_open = True
+                st.rerun()
+        return
+
+    with st.container(key="fleek_iq_panel"):
+        header_col, close_col = st.columns([5, 1])
+        with header_col:
+            st.markdown(
+                f'<div class="fiq-header">{_fleek_iq_logo_svg(36)}'
+                f'<span class="fiq-wordmark">Fleek IQ</span></div>',
+                unsafe_allow_html=True,
+            )
+        with close_col:
+            st.markdown('<div class="fiq-close-btn">', unsafe_allow_html=True)
+            if st.button("✕", key="fleek_iq_close_btn"):
+                st.session_state.fleek_iq_open = False
+                st.rerun()
+            st.markdown("</div>", unsafe_allow_html=True)
+
+        messages = st.session_state.fleek_iq_messages
+        body_html = ['<div class="fiq-body">']
+        if not messages:
+            body_html.append(
+                '<div class="fiq-empty">Ask about any account, e.g. '
+                '&ldquo;ACC-015 why is this account At Risk?&rdquo; or a general '
+                'question like &ldquo;what does Gone Cold mean?&rdquo;</div>'
+            )
+        for msg in messages:
+            if msg["role"] == "user":
+                body_html.append(
+                    f'<div class="fiq-bubble-user">{html.escape(msg["content"])}</div>'
+                )
+            else:
+                chips_html = "".join(
+                    f'<span class="fiq-chip">{html.escape(c)}</span>'
+                    for c in msg.get("chips", [])
+                )
+                chips_block = f'<div class="fiq-chips">{chips_html}</div>' if chips_html else ""
+                body_html.append(
+                    f'<div class="fiq-bubble-assistant">'
+                    f'{html.escape(msg["content"])}{chips_block}</div>'
+                )
+        body_html.append("</div>")
+        st.markdown("".join(body_html), unsafe_allow_html=True)
+
+        with st.form(key="fleek_iq_input_form", clear_on_submit=True):
+            input_col, send_col = st.columns([5, 1])
+            user_text = input_col.text_input(
+                "Ask Fleek IQ",
+                key="fleek_iq_input",
+                label_visibility="collapsed",
+                placeholder="ACC-015: why is this account At Risk?",
+            )
+            submitted = send_col.form_submit_button("→")
+
+        if submitted and user_text.strip():
+            question = user_text.strip()
+            match = _FLEEK_IQ_ACCOUNT_ID_RE.search(question)
+            if match:
+                account_id = match.group(0).upper()
+                st.session_state.fleek_iq_last_account_id = account_id
+            else:
+                account_id = st.session_state.fleek_iq_last_account_id
+
+            history = [
+                {"role": m["role"], "content": m["content"]} for m in messages[-8:]
+            ]
+            st.session_state.fleek_iq_messages.append({"role": "user", "content": question})
+
+            try:
+                _, _, account_data = build_prompt(account_id, question, df)
+                answer = explain(account_id, question, df, history=history)
+                chips = _fleek_iq_chips(account_data)
+            except Exception as exc:
+                answer = f"Fleek IQ couldn't get an answer just now: {exc}"
+                chips = []
+
+            st.session_state.fleek_iq_messages.append(
+                {"role": "assistant", "content": answer, "chips": chips}
+            )
+            st.rerun()
+
+
+# ---------------------------------------------------------------------
 # SETUP: load the portfolio workbook once, keep the result in session
 # state so we don't re-run the pipeline on every click.
 # ---------------------------------------------------------------------
@@ -1498,3 +1749,9 @@ elif view == "Import":
             st.metric("Moved to follow-up", new_summary["follow_up_count"])
             st.metric("Resolved", new_summary["resolved_count"])
             st.metric("Unchanged", new_summary["unchanged_count"])
+
+# ---------------------------------------------------------------------
+# Fleek IQ floating widget -- rendered last, on every view, so it stays
+# available (bottom-right, above the dashboard) regardless of nav tab.
+# ---------------------------------------------------------------------
+_render_fleek_iq_widget(df)
